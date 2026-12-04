@@ -1,0 +1,250 @@
+
+
+//  ---------- INLCUDED BLOCK: uart_rx  ---------- 
+`define clock_frequnecy 27_000_000
+
+// Transmits a '1' or '0' ASCII character via UART according to the input bit.
+// This variation transmits on the event of a change in the input bit.
+module uart_rx #(parameter BAUD_RATE = 115200) (clk, uartRx, rxByte, byteReady);
+
+	localparam DELAY_FRAMES = (`clock_frequnecy/BAUD_RATE);
+	localparam HALF_DELAY_WAIT = (DELAY_FRAMES / 2);
+
+	input clk;					// System clock
+	input uartRx;				// The input for serial data
+	//input reset;				// Reset - Used to clear the rxDone flag (meant to be set after reading the received byte)
+	output reg [7:0] rxByte;	// The received byte is stored here
+	output reg byteReady;		// Reception finished flag - goes low during reception and after reset is activated
+
+	reg [3:0] rxState = 0;
+	reg [12:0] rxCounter = 0;
+	reg [7:0] dataIn = 0;
+	reg [2:0] rxBitNumber = 0;
+	
+	localparam RX_STATE_IDLE = 0;
+	localparam RX_STATE_START_BIT = 1;
+	localparam RX_STATE_READ_WAIT = 2;
+	localparam RX_STATE_READ = 3;
+	localparam RX_STATE_STOP_BIT = 5;
+	
+	always @(posedge clk) begin
+	    case (rxState)
+	        RX_STATE_IDLE: begin
+	            if (uartRx == 0) begin
+	                rxState <= RX_STATE_START_BIT;
+	                rxCounter <= 1;
+	                rxBitNumber <= 0;
+	                byteReady <= 0;
+	            end
+	        end 
+	        RX_STATE_START_BIT: begin
+	            if (rxCounter == HALF_DELAY_WAIT) begin
+	                rxState <= RX_STATE_READ_WAIT;
+	                rxCounter <= 1;
+	            end else 
+	                rxCounter <= rxCounter + 1;
+	        end
+	        RX_STATE_READ_WAIT: begin
+	            rxCounter <= rxCounter + 1;
+	            if ((rxCounter + 1) == DELAY_FRAMES) begin
+	                rxState <= RX_STATE_READ;
+	            end
+	        end
+	        RX_STATE_READ: begin
+	            rxCounter <= 1;
+	            dataIn <= {uartRx, dataIn[7:1]};
+	            rxBitNumber <= rxBitNumber + 1;
+	            if (rxBitNumber == 3'b111)
+	                rxState <= RX_STATE_STOP_BIT;
+	            else
+	                rxState <= RX_STATE_READ_WAIT;
+	        end
+	        RX_STATE_STOP_BIT: begin
+	            rxCounter <= rxCounter + 1;
+	            if ((rxCounter + 1) == DELAY_FRAMES) begin
+	                rxState <= RX_STATE_IDLE;
+	                rxCounter <= 0;
+	                rxByte <= dataIn;
+	                byteReady <= 1;
+	            end
+	        end
+	    endcase
+	end
+
+endmodule
+
+
+
+
+//  ---------- INLCUDED BLOCK: uart_tx  ---------- 
+module uart_tx
+    (
+        input                        clk,              //clock input
+        input                        reset,            //asynchronous reset input, low active 
+        input[7:0]                   tx_data,          //data to send
+        input                        tx_data_valid,    //data to be sent is valid
+        output reg                   tx_data_ready,    //send ready
+        output                       tx_pin            //serial data output
+    );
+    localparam CLK_FRE = 27;      //clock frequency(Mhz)
+    localparam BAUD_RATE = 115200; //serial baud rate
+    //calculates the clock cycle for baud rate 
+    localparam                       CYCLE = CLK_FRE * 1000000 / BAUD_RATE;
+    //state machine code
+    localparam                       S_IDLE       = 1;
+    localparam                       S_START      = 2;//start bit
+    localparam                       S_SEND_BYTE  = 3;//data bits
+    localparam                       S_STOP       = 4;//stop bit
+    reg[2:0]                         state;
+    reg[2:0]                         next_state;
+    reg[15:0]                        cycle_cnt; //baud counter
+    reg[2:0]                         bit_cnt;//bit counter
+    reg[7:0]                         tx_data_latch; //latch data to send
+    reg                              tx_reg; //serial data output
+    assign tx_pin = tx_reg;
+    always@(posedge clk or posedge reset)
+    begin
+        if(reset == 1'b1)
+            state <= S_IDLE;
+        else
+            state <= next_state;
+    end
+
+    always@(*)
+    begin
+        case(state)
+            S_IDLE:
+                if(tx_data_valid == 1'b1)
+                    next_state <= S_START;
+                else
+                    next_state <= S_IDLE;
+            S_START:
+                if(cycle_cnt == CYCLE - 1)
+                    next_state <= S_SEND_BYTE;
+                else
+                    next_state <= S_START;
+            S_SEND_BYTE:
+                if(cycle_cnt == CYCLE - 1  && bit_cnt == 3'd7)
+                    next_state <= S_STOP;
+                else
+                    next_state <= S_SEND_BYTE;
+            S_STOP:
+                if(cycle_cnt == CYCLE - 1)
+                    next_state <= S_IDLE;
+                else
+                    next_state <= S_STOP;
+            default:
+                next_state <= S_IDLE;
+        endcase
+    end
+    always@(posedge clk or posedge reset)
+    begin
+        if(reset == 1'b1)
+            begin
+                tx_data_ready <= 1'b0;
+            end
+        else if(state == S_IDLE)
+            if(tx_data_valid == 1'b1)
+                tx_data_ready <= 1'b0;
+            else
+                tx_data_ready <= 1'b1;
+        else if(state == S_STOP && cycle_cnt == CYCLE - 1)
+                tx_data_ready <= 1'b1;
+    end
+
+
+    always@(posedge clk or posedge reset)
+    begin
+        if(reset == 1'b1)
+            begin
+                tx_data_latch <= 8'd0;
+            end
+        else if(state == S_IDLE && tx_data_valid == 1'b1)
+                tx_data_latch <= tx_data;
+            
+    end
+
+    always@(posedge clk or posedge reset)
+    begin
+        if(reset == 1'b1)
+            begin
+                bit_cnt <= 3'd0;
+            end
+        else if(state == S_SEND_BYTE)
+            if(cycle_cnt == CYCLE - 1)
+                bit_cnt <= bit_cnt + 3'd1;
+            else
+                bit_cnt <= bit_cnt;
+        else
+            bit_cnt <= 3'd0;
+    end
+
+
+    always@(posedge clk or posedge reset)
+    begin
+        if(reset == 1'b1)
+            cycle_cnt <= 16'd0;
+        else if((state == S_SEND_BYTE && cycle_cnt == CYCLE - 1) || next_state != state)
+            cycle_cnt <= 16'd0;
+        else
+            cycle_cnt <= cycle_cnt + 16'd1;	
+    end
+
+    always@(posedge clk or posedge reset)
+    begin
+        if(reset == 1'b1)
+            tx_reg <= 1'b1;
+        else
+            case(state)
+                S_IDLE,S_STOP:
+                    tx_reg <= 1'b1; 
+                S_START:
+                    tx_reg <= 1'b0; 
+                S_SEND_BYTE:
+                    tx_reg <= tx_data_latch[bit_cnt];
+                default:
+                    tx_reg <= 1'b1; 
+            endcase
+    end
+endmodule 
+
+
+// Automatically generated by ChipInventor Cloud EDA Tool - 3.15
+// Careful: this file (hdl.v) will be automatically replaced
+// when you ask tool to generate top Verilog code by clicking
+// at BLOCKS button.
+
+module top (
+
+  input wire clk,
+  input wire reset,
+  input wire [7:0] tx_data,
+  input wire tx_data_valid,
+  output wire [7:0] rxByte,
+  output wire byteReady,
+  output wire tx_data_ready
+
+);
+
+//Internal Wires
+ wire w_1;
+
+//Instances of Modules
+uart_rx blk118_43 (
+         .clk (clk),
+         .rxByte (rxByte[7:0]),
+         .byteReady (byteReady),
+         .uartRx (w_1)
+     );
+
+uart_tx blk450_44 (
+         .clk (clk),
+         .reset (reset),
+         .tx_data (tx_data[7:0]),
+         .tx_data_valid (tx_data_valid),
+         .tx_data_ready (tx_data_ready),
+         .tx_pin (w_1)
+     );
+
+
+endmodule
